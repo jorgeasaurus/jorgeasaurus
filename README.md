@@ -52,7 +52,7 @@ Static, no-backend sites refreshed daily by GitHub Actions.
 ## ✍️ Recent writing
 
 <!-- BLOG-POST-LIST:START -->
-- [Export BitLocker recovery keys before deleting stale Entra devices](https://www.jorgeasaur.us/export-bitlocker-keys-before-deleting-stale-entra-devices)
+- [Export BitLocker keys before deleting stale Entra devices](https://www.jorgeasaur.us/export-bitlocker-keys-before-deleting-stale-entra-devices)
 - [Microsoft Graph permissions: delegated vs application](https://www.jorgeasaur.us/microsoft-graph-delegated-vs-application-permissions)
 - [How to turn a PowerShell script into a module](https://www.jorgeasaur.us/powershell-command-to-module)
 - [Intune compliance to Conditional Access, end to end](https://www.jorgeasaur.us/intune-compliance-to-conditional-access)
