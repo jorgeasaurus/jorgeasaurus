@@ -42,19 +42,48 @@ jobs:
             exit 1
           fi
 
+          # Validate token up front so expired/revoked tokens always fail the workflow
+          TOKEN_STATUS=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --connect-timeout 10 --max-time 30 \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            "${GITHUB_API_URL:-https://api.github.com}/user")
+          if [ "$TOKEN_STATUS" != "200" ]; then
+            if [ "$TOKEN_STATUS" = "401" ]; then
+              echo "::error::GitHub rejected METRICS_TOKEN (HTTP 401). Replace the expired, revoked, or invalid PAT in repository Actions secrets."
+            else
+              echo "::error::Token validation against /user returned HTTP $TOKEN_STATUS."
+            fi
+            exit 1
+          fi
+
+          HAD_ERROR=0
+
           for FORK in "${FORKS[@]}"; do
             echo "Checking $FORK..."
 
-            # Fetch fork metadata without aborting on 404/access errors
-            REPO_JSON=$(gh api "repos/$FORK" 2>/dev/null || true)
-            if [ -z "$REPO_JSON" ]; then
-              echo "  WARNING: Unable to fetch $FORK (404 or inaccessible); skipping"
+            # Fetch fork metadata and distinguish 404 (missing fork) from auth/API errors
+            HTTP_TMP=$(mktemp)
+            HTTP_CODE=$(curl --silent --show-error --output "$HTTP_TMP" --write-out '%{http_code}' \
+              --connect-timeout 10 --max-time 30 \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header "Accept: application/vnd.github+json" \
+              "${GITHUB_API_URL:-https://api.github.com}/repos/$FORK" || echo "000")
+            REPO_JSON=$(cat "$HTTP_TMP")
+            rm -f "$HTTP_TMP"
+
+            if [ "$HTTP_CODE" = "404" ]; then
+              echo "::warning::Repository $FORK returned HTTP 404 (not found); skipping."
+              continue
+            elif [ "$HTTP_CODE" != "200" ]; then
+              echo "::error::Failed to fetch $FORK (HTTP $HTTP_CODE)."
+              HAD_ERROR=1
               continue
             fi
 
             PARENT=$(echo "$REPO_JSON" | jq -r '.parent.full_name // empty')
             if [ -z "$PARENT" ]; then
-              echo "  WARNING: $FORK is not a fork or parent not found; skipping"
+              echo "::warning::$FORK is not a fork or parent not found; skipping."
               continue
             fi
 
@@ -68,7 +97,8 @@ jobs:
             fi
 
             if [ -z "$FORK_DEFAULT" ] || [ -z "$PARENT_DEFAULT" ]; then
-              echo "  WARNING: Could not determine default branches for $FORK / $PARENT; skipping"
+              echo "::error::Could not determine default branches for $FORK / $PARENT."
+              HAD_ERROR=1
               continue
             fi
 
@@ -88,7 +118,8 @@ jobs:
             fi
 
             if [ "$STATUS" = "error" ] || ! [[ "$BEHIND" =~ ^[0-9]+$ ]]; then
-              echo "  WARNING: Compare API failed for $FORK vs $PARENT; skipping"
+              echo "::error::Compare API failed for $FORK vs $PARENT."
+              HAD_ERROR=1
               continue
             fi
 
@@ -97,7 +128,11 @@ jobs:
             if [ "$BEHIND" -gt 0 ]; then
               echo "  Fork is behind! Checking existing sync issues..."
 
-              EXISTING=$(gh issue list --repo "$FORK" --state open --search "Fork is behind upstream in:title" --json number --jq '.[0].number // empty' 2>/dev/null || true)
+              if ! EXISTING=$(gh issue list --repo "$FORK" --state open --search "Fork is behind upstream in:title" --json number --jq '.[0].number // empty'); then
+                echo "::error::Failed to list issues in $FORK."
+                HAD_ERROR=1
+                continue
+              fi
 
               if [ -n "$EXISTING" ]; then
                 LAST_COUNT=$(gh issue view "$EXISTING" --repo "$FORK" --json title,comments --jq '
@@ -111,8 +146,16 @@ jobs:
                   echo "  Issue #$EXISTING already reports $BEHIND commits behind; skipping duplicate comment."
                 else
                   echo "  Issue #$EXISTING behind count changed (${LAST_COUNT:-unknown} -> $BEHIND); updating..."
-                  gh issue edit "$EXISTING" --repo "$FORK" --title "Fork is behind upstream by $BEHIND commits" || true
-                  gh issue comment "$EXISTING" --repo "$FORK" --body "Update: Fork is now **$BEHIND commits** behind upstream \`$PARENT\` as of $(date -u '+%Y-%m-%d %H:%M UTC')." || true
+                  if ! gh issue edit "$EXISTING" --repo "$FORK" --title "Fork is behind upstream by $BEHIND commits"; then
+                    echo "::error::Failed to update issue #$EXISTING title in $FORK."
+                    HAD_ERROR=1
+                    continue
+                  fi
+                  if ! gh issue comment "$EXISTING" --repo "$FORK" --body "Update: Fork is now **$BEHIND commits** behind upstream \`$PARENT\` as of $(date -u '+%Y-%m-%d %H:%M UTC')."; then
+                    echo "::error::Failed to comment on issue #$EXISTING in $FORK."
+                    HAD_ERROR=1
+                    continue
+                  fi
                 fi
               else
                 ISSUE_BODY=$(cat <<EOF
@@ -140,9 +183,13 @@ jobs:
           *This issue was automatically created by the Fork Sync Checker workflow.*
           EOF
                 )
-                gh issue create --repo "$FORK" \
+                if ! gh issue create --repo "$FORK" \
                   --title "Fork is behind upstream by $BEHIND commits" \
-                  --body "$ISSUE_BODY" || echo "  WARNING: Could not create issue in $FORK"
+                  --body "$ISSUE_BODY"; then
+                  echo "::error::Failed to create sync issue in $FORK."
+                  HAD_ERROR=1
+                  continue
+                fi
               fi
             else
               echo "  Fork is up to date!"
@@ -150,3 +197,8 @@ jobs:
 
             echo ""
           done
+
+          if [ "$HAD_ERROR" -ne 0 ]; then
+            echo "::error::One or more fork sync checks or issue updates failed."
+            exit 1
+          fi
