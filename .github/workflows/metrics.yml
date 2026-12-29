@@ -1,4 +1,8 @@
 name: Metrics
+
+permissions:
+  contents: read
+
 on:
   # Schedule daily updates
   schedule: [{cron: "0 0 * * *"}]
@@ -6,6 +10,11 @@ on:
   workflow_dispatch:
   # (optional) Run workflow when pushing on master/main
   push: {branches: ["master", "main"]}
+
+concurrency:
+  group: github-metrics
+  cancel-in-progress: false
+
 jobs:
   github-metrics:
     runs-on: ubuntu-latest
@@ -37,16 +46,10 @@ jobs:
             fi
             exit 1
           fi
-      - uses: lowlighter/metrics@latest
+      - uses: lowlighter/metrics@65836723097537a54cd8eb90f61839426b4266b6 # v3.34
         with:
           filename: metrics.plugin.isocalendar.fullyear.svg
           token: ${{ env.METRICS_TOKEN }}
           base: ""
           plugin_isocalendar: yes
           plugin_isocalendar_duration: full-year
-
-      - uses: lowlighter/metrics@latest
-        with:
-          filename: metrics.classic.svg
-          token: ${{ env.METRICS_TOKEN }}
-          base: header, repositories

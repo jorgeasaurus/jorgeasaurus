@@ -39,7 +39,7 @@
 
 ## 📚 Searchable references
 
-Static, no-backend sites refreshed daily by GitHub Actions.
+Static, no-backend sites updated automatically by GitHub Actions (Error Index monthly, Intune Gazette every 6 hours).
 
 [**PSIndex**](https://psindex.vercel.app) · [**Microsoft Error Index**](https://jorgeasaurus.github.io/errorindex/) · [**The Intune Gazette**](https://jorgeasaurus.github.io/IntuneDocsAutomation/)
 

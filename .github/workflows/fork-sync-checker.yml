@@ -1,64 +1,167 @@
 name: Fork Sync Checker
 
+permissions:
+  contents: read
+
 on:
   schedule:
     - cron: "0 6 * * *"  # Daily at 6 AM UTC
   workflow_dispatch:  # Manual trigger
 
+concurrency:
+  group: fork-sync-checker
+  cancel-in-progress: false
+
 jobs:
   check-forks:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
       GH_TOKEN: ${{ secrets.METRICS_TOKEN }}
     steps:
       - name: Check fork sync status
+        shell: bash
         run: |
+          set -euo pipefail
+
           # List of forks to monitor (format: owner/repo)
-          FORKS=(
-            "jorgeasaurus/openintunebaseline"
-            "jorgeasaurus/intune-my-macs"
-            "jorgeasaurus/IntuneBaselines"
-          )
+          # Add active forks below. The previously listed repos no longer exist (HTTP 404):
+          #   "jorgeasaurus/openintunebaseline"
+          #   "jorgeasaurus/intune-my-macs"
+          #   "jorgeasaurus/IntuneBaselines"
+          FORKS=()
+
+          if [ "${#FORKS[@]}" -eq 0 ]; then
+            echo "No active forks configured in FORKS; skipping check."
+            exit 0
+          fi
+
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::METRICS_TOKEN secret is not set. Configure a valid PAT to check forks."
+            exit 1
+          fi
+
+          # Validate token up front so expired/revoked tokens always fail the workflow
+          TOKEN_STATUS=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --connect-timeout 10 --max-time 30 \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            "${GITHUB_API_URL:-https://api.github.com}/user")
+          if [ "$TOKEN_STATUS" != "200" ]; then
+            if [ "$TOKEN_STATUS" = "401" ]; then
+              echo "::error::GitHub rejected METRICS_TOKEN (HTTP 401). Replace the expired, revoked, or invalid PAT in repository Actions secrets."
+            else
+              echo "::error::Token validation against /user returned HTTP $TOKEN_STATUS."
+            fi
+            exit 1
+          fi
+
+          HAD_ERROR=0
 
           for FORK in "${FORKS[@]}"; do
             echo "Checking $FORK..."
 
-            # Get the parent repo info
-            PARENT=$(gh api "repos/$FORK" --jq '.parent.full_name // empty')
+            # Fetch fork metadata and distinguish 404 (missing fork) from auth/API errors
+            HTTP_TMP=$(mktemp)
+            HTTP_CODE=$(curl --silent --show-error --location --output "$HTTP_TMP" --write-out '%{http_code}' \
+              --connect-timeout 10 --max-time 30 \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header "Accept: application/vnd.github+json" \
+              "${GITHUB_API_URL:-https://api.github.com}/repos/$FORK" || echo "000")
+            REPO_JSON=$(cat "$HTTP_TMP")
+            rm -f "$HTTP_TMP"
 
+            if [ "$HTTP_CODE" = "404" ]; then
+              echo "::warning::Repository $FORK returned HTTP 404 (not found); skipping."
+              continue
+            elif [ "$HTTP_CODE" != "200" ]; then
+              echo "::error::Failed to fetch $FORK (HTTP $HTTP_CODE)."
+              HAD_ERROR=1
+              continue
+            fi
+
+            RESOLVED_FORK=$(echo "$REPO_JSON" | jq -r '.full_name // empty')
+            if [ -n "$RESOLVED_FORK" ]; then
+              FORK="$RESOLVED_FORK"
+            fi
+
+            PARENT=$(echo "$REPO_JSON" | jq -r '.parent.full_name // empty')
             if [ -z "$PARENT" ]; then
-              echo "  WARNING: $FORK is not a fork or parent not found"
+              echo "::warning::$FORK is not a fork or parent not found; skipping."
               continue
             fi
 
             echo "  Parent: $PARENT"
 
             # Get default branches
-            FORK_DEFAULT=$(gh api "repos/$FORK" --jq '.default_branch')
-            PARENT_DEFAULT=$(gh api "repos/$PARENT" --jq '.default_branch')
+            FORK_DEFAULT=$(echo "$REPO_JSON" | jq -r '.default_branch // empty')
+            PARENT_DEFAULT=$(echo "$REPO_JSON" | jq -r '.parent.default_branch // empty')
+            if [ -z "$PARENT_DEFAULT" ]; then
+              PARENT_DEFAULT=$(gh api "repos/$PARENT" --jq '.default_branch // empty' 2>/dev/null || true)
+            fi
 
-            # Compare commits
-            COMPARE=$(gh api "repos/$PARENT/compare/$PARENT_DEFAULT...$FORK:$FORK_DEFAULT" 2>/dev/null || echo '{"status":"error"}')
+            if [ -z "$FORK_DEFAULT" ] || [ -z "$PARENT_DEFAULT" ]; then
+              echo "::error::Could not determine default branches for $FORK / $PARENT."
+              HAD_ERROR=1
+              continue
+            fi
+
+            # GitHub Compare API expects cross-repo refs as owner:branch (not owner/repo:branch)
+            FORK_OWNER="${FORK%%/*}"
+            PARENT_OWNER="${PARENT%%/*}"
+
+            COMPARE=$(gh api "repos/$PARENT/compare/${PARENT_DEFAULT}...${FORK_OWNER}:${FORK_DEFAULT}" 2>/dev/null || echo '{"status":"error"}')
             STATUS=$(echo "$COMPARE" | jq -r '.status // "error"')
             BEHIND=$(echo "$COMPARE" | jq -r '.behind_by // 0')
 
             if [ "$STATUS" = "error" ]; then
               # Try reverse comparison (fork behind parent)
-              COMPARE=$(gh api "repos/$FORK/compare/$FORK_DEFAULT...$PARENT:$PARENT_DEFAULT" 2>/dev/null || echo '{"status":"error"}')
+              COMPARE=$(gh api "repos/$FORK/compare/${FORK_DEFAULT}...${PARENT_OWNER}:${PARENT_DEFAULT}" 2>/dev/null || echo '{"status":"error"}')
+              STATUS=$(echo "$COMPARE" | jq -r '.status // "error"')
               BEHIND=$(echo "$COMPARE" | jq -r '.ahead_by // 0')
+            fi
+
+            if [ "$STATUS" = "error" ] || ! [[ "$BEHIND" =~ ^[0-9]+$ ]]; then
+              echo "::error::Compare API failed for $FORK vs $PARENT."
+              HAD_ERROR=1
+              continue
             fi
 
             echo "  Behind by: $BEHIND commits"
 
             if [ "$BEHIND" -gt 0 ]; then
-              echo "  Fork is behind! Creating issue..."
+              echo "  Fork is behind! Checking existing sync issues..."
 
-              # Check if an open issue already exists
-              EXISTING=$(gh issue list --repo "$FORK" --state open --search "Fork is behind upstream" --json number --jq '.[0].number // empty')
+              if ! EXISTING=$(gh issue list --repo "$FORK" --state open --search "Fork is behind upstream in:title" --json number --jq '.[0].number // empty'); then
+                echo "::error::Failed to list issues in $FORK."
+                HAD_ERROR=1
+                continue
+              fi
 
               if [ -n "$EXISTING" ]; then
-                echo "  Issue #$EXISTING already exists, adding comment..."
-                gh issue comment "$EXISTING" --repo "$FORK" --body "Update: Fork is still **$BEHIND commits** behind upstream \`$PARENT\` as of $(date -u '+%Y-%m-%d %H:%M UTC')."
+                LAST_COUNT=$(gh issue view "$EXISTING" --repo "$FORK" --json title,comments --jq '
+                  ([.title] + [.comments[].body])
+                  | reverse
+                  | map(try (capture("(?<n>[0-9]+) commits?").n) catch empty)
+                  | .[0] // empty
+                ' 2>/dev/null || true)
+
+                if [ "$LAST_COUNT" = "$BEHIND" ]; then
+                  echo "  Issue #$EXISTING already reports $BEHIND commits behind; skipping duplicate comment."
+                else
+                  echo "  Issue #$EXISTING behind count changed (${LAST_COUNT:-unknown} -> $BEHIND); updating..."
+                  if ! gh issue edit "$EXISTING" --repo "$FORK" --title "Fork is behind upstream by $BEHIND commits"; then
+                    echo "::error::Failed to update issue #$EXISTING title in $FORK."
+                    HAD_ERROR=1
+                    continue
+                  fi
+                  if ! gh issue comment "$EXISTING" --repo "$FORK" --body "Update: Fork is now **$BEHIND commits** behind upstream \`$PARENT\` as of $(date -u '+%Y-%m-%d %H:%M UTC')."; then
+                    echo "::error::Failed to comment on issue #$EXISTING in $FORK."
+                    HAD_ERROR=1
+                    continue
+                  fi
+                fi
               else
                 ISSUE_BODY=$(cat <<EOF
           ## Sync Required
@@ -85,9 +188,13 @@ jobs:
           *This issue was automatically created by the Fork Sync Checker workflow.*
           EOF
                 )
-                gh issue create --repo "$FORK" \
+                if ! gh issue create --repo "$FORK" \
                   --title "Fork is behind upstream by $BEHIND commits" \
-                  --body "$ISSUE_BODY"
+                  --body "$ISSUE_BODY"; then
+                  echo "::error::Failed to create sync issue in $FORK."
+                  HAD_ERROR=1
+                  continue
+                fi
               fi
             else
               echo "  Fork is up to date!"
@@ -95,3 +202,8 @@ jobs:
 
             echo ""
           done
+
+          if [ "$HAD_ERROR" -ne 0 ]; then
+            echo "::error::One or more fork sync checks or issue updates failed."
+            exit 1
+          fi
