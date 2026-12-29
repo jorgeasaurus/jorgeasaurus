@@ -64,7 +64,7 @@ jobs:
 
             # Fetch fork metadata and distinguish 404 (missing fork) from auth/API errors
             HTTP_TMP=$(mktemp)
-            HTTP_CODE=$(curl --silent --show-error --output "$HTTP_TMP" --write-out '%{http_code}' \
+            HTTP_CODE=$(curl --silent --show-error --location --output "$HTTP_TMP" --write-out '%{http_code}' \
               --connect-timeout 10 --max-time 30 \
               --header "Authorization: Bearer $GH_TOKEN" \
               --header "Accept: application/vnd.github+json" \
