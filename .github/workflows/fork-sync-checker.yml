@@ -81,6 +81,11 @@ jobs:
               continue
             fi
 
+            RESOLVED_FORK=$(echo "$REPO_JSON" | jq -r '.full_name // empty')
+            if [ -n "$RESOLVED_FORK" ]; then
+              FORK="$RESOLVED_FORK"
+            fi
+
             PARENT=$(echo "$REPO_JSON" | jq -r '.parent.full_name // empty')
             if [ -z "$PARENT" ]; then
               echo "::warning::$FORK is not a fork or parent not found; skipping."
