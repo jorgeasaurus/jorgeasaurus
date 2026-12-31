@@ -52,11 +52,11 @@ Static, no-backend sites updated automatically by GitHub Actions (Error Index mo
 ## ✍️ Recent writing
 
 <!-- BLOG-POST-LIST:START -->
+- [I write zero code now](https://www.jorgeasaur.us/i-write-zero-code-now)
+- [Allowlist VS Code MCP servers on managed devices with Intune](https://www.jorgeasaur.us/allowlist-vs-code-mcp-servers-with-intune)
 - [Intune software compliance for local AI agents](https://www.jorgeasaur.us/intune-software-compliance-local-ai-agents)
 - [PowerShell 7.7: what to test before you upgrade](https://www.jorgeasaur.us/powershell-7-7-what-to-test-before-you-upgrade)
 - [Export BitLocker keys before deleting stale Entra devices](https://www.jorgeasaur.us/export-bitlocker-keys-before-deleting-stale-entra-devices)
-- [Microsoft Graph permissions: delegated vs application](https://www.jorgeasaur.us/microsoft-graph-delegated-vs-application-permissions)
-- [How to turn a PowerShell script into a module](https://www.jorgeasaur.us/powershell-command-to-module)
 <!-- BLOG-POST-LIST:END -->
 
 ➡️ [More on jorgeasaur.us](https://www.jorgeasaur.us)
